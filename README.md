@@ -1,6 +1,6 @@
 # HiVXE 2.0 开源媒体加速栈：Hi3798CV200、Hi3798MV310 与 GK6323V100C
 
-HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科微 GK6323V100C** 三款机顶盒 SoC 的 **Linux 6.12.y** 开源硬件编解码、图像处理与视频后处理方案，配套统一 **HiVXE FFmpeg 9.1**（同一份二进制兼容三平台）。
+HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科微 GK6323V100C** 三款机顶盒 SoC 的 **Linux 6.18.y** 开源硬件编解码、图像处理与视频后处理方案，配套统一 **HiVXE FFmpeg 9.1**（同一份二进制兼容三平台）。
 
 快速跳转：[架构与内核驱动](#架构与内核驱动) · [三平台能力总览](#三平台能力总览) · [视频与图像解码](#视频与图像解码) · [视频与图像编码](#视频与图像编码) · [视频后处理](#视频后处理) · [GK6323V100C 专项说明](#gk6323v100c) · [FFmpeg 与 Tvheadend 配置](#tvh-profile) · [参考资料](#参考资料)
 
@@ -11,7 +11,7 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 
 ### 1. 三平台内核驱动对照
 
-三颗芯片共用同一套 Linux 6.12.y 内核源码树（`drivers/media/platform/hisilicon/`），通过设备树 `compatible` 在运行时分发对应硬件后端。其中 **GK6323V100C 的视频解码器采用完全独立的 `gk-vdec` 驱动**，与海思 `histb-vdec` 物理隔离，互不影响：
+三颗芯片共用同一套 Linux 6.18.y 内核源码树（`drivers/media/platform/hisilicon/`），通过设备树 `compatible` 在运行时分发对应硬件后端。其中 **GK6323V100C 的视频解码器采用完全独立的 `gk-vdec` 驱动**，与海思 `histb-vdec` 物理隔离，互不影响：
 
 | 媒体模块 | Hi3798CV200（歌华 DVB-IP100x） | Hi3798MV310（华为 EC6110-T） | GK6323V100C（移动 CM311-5S-ZG） | 用户态接口 |
 | --- | --- | --- | --- | --- |
@@ -27,15 +27,13 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 
 ### 2. 运行时固件要求
 
-- **Hi3798CV200 / Hi3798MV310**：需要下列 `/lib/firmware/hisilicon/` 固件文件（可由匹配的授权 BSP 源码经 `make hisilicon-firmware` 生成）：
-  - `hisilicon/histb-h264-cabac.bin`（5,120 字节）：CV200 与 MV310 启动 H.264 硬解时加载。
-  - `hisilicon/histb-hevc-cabac.bin`（928 字节）：CV200 与 MV310 启动 HEVC 硬解时加载。
-  - `hisilicon/histb-avsp.bin`（17,920 字节）：仅 CV200 启动 AVS/AVS+ 硬解时加载；MV310 无需该文件。
-- **GK6323V100C**：`gk-vdec` 所需硬件表已内置于驱动中，**无需额外外部固件文件**。
+- **Hi3798CV200 / Hi3798MV310**：在 **Linux 6.18.y** 中，H.264 / HEVC CABAC 与 AVS/AVS+ 硬解所需硬件表已直接内置于内核驱动（`histb-vdec-tables.c`），**不再需要外部 `/lib/firmware/hisilicon/histb-*.bin` 固件文件**。
+  - 从旧版 Linux 6.12.y 升级并确认已重启进入 6.18.y 新内核后，可通过更新包自带的 `sudo ./update.sh --cleanup-obsolete` 安全清理旧版残留的 `hisilicon/histb-h264-cabac.bin`、`hisilicon/histb-hevc-cabac.bin`、`hisilicon/histb-avsp.bin`。
+- **GK6323V100C**：`gk-vdec` 所需硬件表同样内置于驱动中，**无需额外外部固件文件**。
 
 ### 3. 与海思原厂 BSP（SPC060）的核心架构差异
 
-| 维度 | 原厂 BSP（Linux 3.10 / 4.4） | 本项目 Linux 6.12.y（HiVXE 2.0） |
+| 维度 | 原厂 BSP（Linux 3.10 / 4.4） | 本项目 Linux 6.18.y（HiVXE 2.0） |
 | --- | --- | --- |
 | **系统架构** | 32 位 AArch32，多 SoC 源码树割裂 | 统一 64 位 AArch64 单内核树，跨 CV200 / MV310 / GK6323 |
 | **用户态接口** | 私有 MSP/UNF/MPI/OMX 闭源库（`libhi_msp.so`） | 零闭源中间件，纯标准 V4L2 Request / M2M + DRM/KMS |
@@ -98,7 +96,7 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 - **不支持**：RExt（4:2:2 / 4:4:4 / 12-bit）、SCC 与 Dolby Vision 双层合成。
 
 ### 3. AVS / AVS+ 与 AVS2
-- **AVS / AVS+（三平台支持）**：通过 `V4L2_PIX_FMT_AVS_SLICE` 支持基准档次（`0x20`）与广电档次（`0x48`），涵盖 I/P/B 帧、逐行与合并场图像、AEC 与 PAWQ。CV200 需配合 `histb-avsp.bin` 固件，MV310 与 GK6323 无需外部固件。
+- **AVS / AVS+（三平台支持）**：通过 `V4L2_PIX_FMT_AVS_SLICE` 支持基准档次（`0x20`）与广电档次（`0x48`），涵盖 I/P/B 帧、逐行与合并场图像、AEC 与 PAWQ。三平台所需解码表均已内置于内核驱动，无需外部固件。
 - **AVS2（MV310 与 GK6323V100C 支持，CV200 不支持）**：通过有状态 `V4L2_PIX_FMT_AVS2`（配套 FFmpeg 9.1 `avs2_v4l2m2m`）支持 Main 8-bit 与 Main10 10-bit（4:2:0，最高 4K），涵盖 I/P/B/F/S/G/GB 帧、Open-GOP、LCU 16/32/64、ALF/SAO/WQ 及 `SOURCE_CHANGE` / `V4L2_SEL_TGT_COMPOSE` 显示裁剪协商。
 
 ### 4. VP8、VP9 与 VP6
