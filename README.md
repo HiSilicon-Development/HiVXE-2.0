@@ -195,7 +195,7 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 
 ### 1. 统一 HiVXE FFmpeg 9.1 组件清单
 
-本项目基于官方 FFmpeg 9.1 维护统一的硬件加速分支，同一份 ARM64 构建可同时运行于 **Hi3798CV200 / Hi3798MV310 / GK6323V100C**（源码构建见 [manifest](https://github.com/HiSilicon-Development/manifest)，安装说明见 [extra](https://github.com/HiSilicon-Development/extra)）：
+本项目基于官方 FFmpeg 9.1 维护统一的硬件加速分支，同一份 ARM64 构建可同时运行于 **Hi3798CV200 / Hi3798MV310 / GK6323V100C**（源码构建见 [manifest](https://github.com/HiSilicon-Development/manifest)，DVBIP-1001/1002/1004/1006 可通过官方 APT 仓库 [repo](https://github.com/HiSilicon-Development/repo) 安装 `dvbip-hivxe-ffmpeg`）：
 
 | 类别 | 组件名 | 适用平台 |
 | --- | --- | --- |
