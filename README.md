@@ -17,7 +17,7 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 | --- | --- | --- | --- | --- |
 | **视频解码（VDEC）** | `histb-vdec.ko`<br>VDH V4R3 + SCD AVSP DSP | `histb-vdec.ko`<br>VDH V5R6 | `gk-vdec.ko`（独立驱动）<br>VFMW v6.2 / V5R7B5 + 本地 SMMU | 无状态 V4L2 Request + 有状态 V4L2 M2M |
 | **视频编码（VENC）** | `histb-venc.ko`<br>VEDU V1（仅 H.264） | `histb-venc.ko`<br>VEDU V500（H.264 + HEVC） | `histb-venc.ko`<br>VEDU V500（H.264 + HEVC） | V4L2 M2M 编码器 |
-| **视频后处理（VPSS）** | `histb-vpss.ko`<br>ZME / 四场硬件 DEI / MCDI / TNR / 旋转裁剪 | `histb-vpss.ko`<br>V5R6 tile→linear / 基础线性缩放 | `histb-vpss.ko`<br>基础线性缩放与偶数对齐裁剪 | 内部管线 + 独立 V4L2 M2M（CV200 含 DEI ioctl） |
+| **视频后处理（VPSS）** | `histb-vpss.ko`<br>ZME / 四场硬件 DEI / MCDI / TNR / 旋转裁剪 | `histb-vpss.ko`<br>V5R6 tile→linear / 4K 缩放上变 / 硬件 DEI (`hivxedei`) / 10-bit `NV15`/`P010` | `histb-vpss.ko`<br>4K 缩放上变 / 硬件 DEI (`hivxedei`) / 10-bit `NV15`/`P010` / 偶数对齐裁剪 | 内部管线 + 独立 V4L2 M2M（三平台均含 DEI ioctl） |
 | **JPEG 解码（JPGD）** | `histb-jpgd.ko`（Baseline + 受限 SOF1） | `histb-jpgd.ko`（Baseline） | `histb-jpgd.ko`（Baseline） | 独立 V4L2 M2M 解码器 |
 | **JPEG 编码（JPGE）** | `histb-jpge.ko`（Baseline） | 未启用 | 未启用 | 独立 V4L2 M2M 编码器 |
 | **PNG 解码（PNG）** | `histb-png.ko`（含 1/2/4/8/16-bit） | `histb-png.ko`（8-bit） | `histb-png.ko`（8-bit） | 独立 V4L2 M2M 解码器 |
@@ -38,8 +38,8 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 | **系统架构** | 32 位 AArch32，多 SoC 源码树割裂 | 统一 64 位 AArch64 单内核树，跨 CV200 / MV310 / GK6323 |
 | **用户态接口** | 私有 MSP/UNF/MPI/OMX 闭源库（`libhi_msp.so`） | 零闭源中间件，纯标准 V4L2 Request / M2M + DRM/KMS |
 | **内存管理** | 私有 MMZ 静态切分预留内存 | 标准 Linux CMA（空闲可复用）+ DMA-BUF 零拷贝共享 |
-| **10-bit 传递** | 私有 VPSS/VO 句柄传递 | CV200 支持 `HT10` 原生 tile 直显与 `NV15` 紧凑输出；MV310 / GK6323 支持线性 `P010` 输出 |
-| **硬件后处理** | 与 VDEC/VO 深度耦合，无独立接口 | 独立 `histb-vpss` 驱动，CV200 开放标准四场 DEI / MCDI / TNR / 缩放滤镜 |
+| **10-bit 传递** | 私有 VPSS/VO 句柄传递 | 三平台均支持 `HT10` (`YUV420_10BIT`) 原生 tile 零拷贝直显、线性 `P010` 与紧凑 `NV15` 输出 |
+| **硬件后处理** | 与 VDEC/VO 深度耦合，无独立接口 | 独立 `histb-vpss` 驱动，三平台均开放 4K 缩放/上变与硬件 DEI (`hivxedei`)，CV200 另支持 MCDI / TNR |
 
 ---
 
@@ -70,8 +70,8 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 | **图像编解码** | JPEG 硬解（`histb-jpgd`） | ✅（SOF0+SOF1） | ✅（SOF0） | ✅（SOF0） | `mjpeg_v4l2m2m` |
 | | JPEG 硬编（`histb-jpge`） | ✅ | ❌ | ❌ | `mjpeg_v4l2m2m` |
 | | PNG 硬解（`histb-png`） | ✅（1/2/4/8/16-bit） | ✅（8-bit） | ✅（8-bit） | `png_v4l2m2m` |
-| **视频后处理** | 独立 VPSS 线性缩放 / 裁剪 | ✅（含 UHD→HD） | ✅（基础 HD） | ✅（基础 HD） | `hivxescale` / V4L2 M2M |
-| | 四场硬件去隔行（DEI）与 MCDI | ✅ | ❌ | ❌ | `hivxedei` |
+| **视频后处理** | 独立 VPSS 线性缩放 / 裁剪 / 上变 | ✅（最高 4096×2304） | ✅（最高 4096×2304 + 10-bit） | ✅（最高 4096×2304 + 10-bit） | `hivxescale` / V4L2 M2M |
+| | 硬件去隔行（DEI） | ✅（含 MCDI） | ✅（`hivxedei=mcdi=0`） | ✅（`hivxedei=mcdi=0`） | `hivxedei` |
 | | 逐行降噪（TNR）、旋转、翻转 | ✅ | ❌ | ❌ | V4L2 控件 / `hivxescale` |
 | **不支持格式** | AV1 / H.266 (VVC) / DivX 3 / 独立 H.263 | ❌ | ❌ | ❌ | 仅支持软件解码 |
 
@@ -90,9 +90,9 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 ### 2. HEVC / H.265
 - **三平台通用能力**：通过 `V4L2_PIX_FMT_HEVC_SLICE` 支持 Main（8-bit）与 Main 10（10-bit 4:2:0），涵盖 I/P/B slice、Tiles、WPP、PCM、SAO、去块滤波、Scaling Lists、加权预测与长期参考；CV200 另兼容 Main Still Picture 与仅使用基础工具的 Main Intra / Main 10 Intra。
 - **10-bit 输出路径差异**：
-  - **Hi3798CV200**：支持 **HT10**（VDH 原生 10-bit tile 经 DMA-BUF 直通 VDP V0 图层零拷贝显示）、**NV15**（VPSS 硬件写出紧凑 10-bit）、**P010**（CPU 展开到 16-bit 容器）以及 **NV12**（VPSS 硬件降为 8-bit 供编码/去隔行使用）。
-  - **Hi3798MV310**：支持 `NV12` 与 `P010` 输出。
-  - **GK6323V100C**：支持 `NV12` / `NV21`（8-bit）与单平面 `P010`（10-bit Main10，驱动输出标准线性 P010LE）。
+  - **Hi3798CV200**：支持 **HT10**（VDH 原生 10-bit tile 经 DMA-BUF 直通 VDP V0 图层零拷贝显示）、**NV15**（VPSS 硬件写出紧凑 10-bit）、**P010**（CPU 展开到 16-bit 容器）以及 **NV12**（VPSS 硬件单通 4K→1080p 降 8-bit 供编码使用）。
+  - **Hi3798MV310**：支持 **HT10** (`YUV420_10BIT`) 零拷贝直显、`NV15` / `P010` 10-bit 及单通 4K→1080p `NV12` 输出。
+  - **GK6323V100C**：支持 **HT10** (`YUV420_10BIT`) 零拷贝直显 V0、`NV15` / `P010`（10-bit Main10）及 `NV12` / `NV21` 单通 4K→1080p 硬件缩放输出。
 - **不支持**：RExt（4:2:2 / 4:4:4 / 12-bit）、SCC 与 Dolby Vision 双层合成。
 
 ### 3. AVS / AVS+ 与 AVS2
@@ -134,7 +134,7 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 | **分数帧率与 VUI SAR** | ✅ | ✅ | ✅ |
 | **多平面输入（`NV12M` / `NV21M`）** | ✅ | ✅ | ✅ |
 | **Packed 4:2:2（`YUYV`/`UYVY`/`YVYU`）** | ✅ | ❌ | ❌ |
-| **H.264 色彩协商及 VUI 信令** | ✅（BT.709、BT.2020/HLG、全幅或限幅） | — | — |
+| **H.264 / HEVC 色彩协商及 VUI 信令** | ✅（BT.709、BT.2020/HLG、全幅或限幅） | ✅（H.264/HEVC VUI，含 BT.2020/ST.2084/HLG） | ✅（H.264/HEVC VUI，含 BT.2020/ST.2084/HLG） |
 | **多 Slice / 周期强制 IDR / ROI（最多 8 区）** | ✅ | ❌ | ❌ |
 | **B 帧 / 10-bit 编码 / 压入式 OSD 水印** | ❌ | ❌ | ❌ |
 
@@ -153,8 +153,8 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 | 后处理能力 | Hi3798CV200 | Hi3798MV310 | GK6323V100C | 说明 |
 | --- | :---: | :---: | :---: | --- |
 | **VDEC 内部 tile→linear 与 ZME 缩小** | ✅ | ✅ | — | CV200 / MV310 依赖 VPSS 转换解码 tile 输出；GK6323 `gk-vdec` 直接输出线性帧 |
-| **独立 VPSS M2M 缩放与格式转换** | ✅（含 4K→1080p、4:2:2 输入） | ✅（HD `NV12/NV21→NV12`） | ✅（基础线性缩放与偶数裁剪） | 对应 `hivxescale` 或标准 V4L2 M2M |
-| **四场硬件去隔行（`hivxedei`）与 MCDI** | ✅ | ❌ | ❌ | CV200 专属：将 1080i50/576i50 转为 1080p50/576p50 线性 `NV12` DMA-BUF（`mcdi=1` 启用运动补偿） |
+| **独立 VPSS M2M 缩放、上变与格式转换** | ✅（最高 4096×2304、4:2:2 输入） | ✅（最高 4096×2304、`NV12/NV21/NV15/P010`） | ✅（最高 4096×2304、`NV12/NV21/NV15/P010` 与偶数裁剪） | 对应 `hivxescale`（自动探测 VPSS 节点）或标准 V4L2 M2M |
+| **硬件去隔行（`hivxedei`）与 MCDI** | ✅（四场 DEI + MCDI） | ✅（硬件 DEI，`hivxedei=mcdi=0` 实测 46–47 fps） | ✅（硬件 DEI，`hivxedei=mcdi=0` 实测 48–49 fps） | 将 1080i50/576i50 转为逐行线性 `NV12` DMA-BUF 零拷贝直通编码器 |
 | **线性逐行降噪（TNR）** | ✅ | ❌ | ❌ | CV200 专属（HD `NV12/NV21`，`hivxescale=...:tnr=1`） |
 | **镜像、旋转（90/180/270°）与裁剪** | ✅ | ❌ | 🟨（仅偶数对齐裁剪） | CV200 独立 VPSS `HFLIP`/`VFLIP`/`ROTATE`/`CROP` |
 | **HDR10 → SDR 色调映射** | ❌ | ❌ | ❌ | 10-bit→8-bit 仅做位深转换，不做 HDR 色调映射 |
@@ -175,12 +175,12 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
   - 有状态（`v4l2m2m`）：**AVS2**（Main 8-bit NV12/NV21 + Main10 10-bit P010、Open-GOP、最高 4K、支持 `COMPOSE` 显示裁剪，配套 FFmpeg `avs2_v4l2m2m`）。
 - **视频硬编（`histb-venc.ko`）**：**H.264**（Baseline / Main / High）与 **HEVC Main**（`NV12M`/`NV21M`）。
 - **图像硬解（`histb-jpgd.ko`、`histb-png.ko`）**：Baseline **JPEG**（`GREY`/`NV21`/`NV61`）与 8-bit **PNG**（`RGBA32`）。
-- **基础后处理（`histb-vpss.ko`）**：线性 `NV12`/`NV21` 缩放与偶数对齐裁剪，支持完整 VDEC → VENC 端到端硬件转码。
+- **后处理与显示直通（`histb-vpss.ko`、`histb-vdp.ko`、`histb-hdmi-mv310.ko`）**：
+  - 支持最高 `4096×2304` 线性缩放/上变、10-bit `NV15`/`P010` 硬件 CTS10、`hivxedei=mcdi=0` 硬件去隔行（1080i50 实测 48–49 fps 零拉丝）及 4K HEVC10/AVS2 单通 1080p 硬缩放。
+  - 支持 **4K60 YUV420 / 4K30 RGB / 10-bit HDMI**、4 物理图层（`G0+G1+V0+V1`）、**`HT10` (`YUV420_10BIT`) 零拷贝直显 V0**、全套 `HIHDR_V`（6 档 HDR↔SDR 色调映射）与 `GHDR`（SDR OSD→HDR 防刺眼）。
 
 ### 2. 暂未实现（硬件具备能力，后续可按需补齐）
-- **4 种有状态 M2M 视频硬解**：`MPEG-4 Part 2`、`VC-1 / WMV3`、`VP6 / VP6F`、`MPEG-1 (Stateful M2M)`（可基于 `gk-vdec` 已建成的有状态框架扩展）。
-- **高级 VPSS 特性**：四场硬件 DEI/MCDI、TNR、90/270° 硬件旋转与 10-bit 压缩后处理尚未在 GK6323 上适配。
-- **VDEC → VDP 显示直通**：10-bit 零拷贝直显路径（类似 CV200 HT10）尚未开放。
+- **高级 VPSS 特性**：TNR、MCDI 运动补偿与硬件 90/270° 旋转尚未开放；`MPEG-4 / VC-1 / VP6 / MPEG-1` 已有驱动后端，可按需补齐全量边界测试。
 
 ### 3. 硬件不支持
 - **RealVideo（RV30 / RV40）**：GK6323 原厂 VFMW 无 RealVideo 硬件 HAL。
@@ -208,7 +208,7 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 | **V4L2 M2M 硬编** | `h264_v4l2m2m` | 三平台通用 |
 | | `hevc_v4l2m2m` | MV310、GK6323 |
 | | `mjpeg_v4l2m2m` | CV200 |
-| **视频滤镜** | `hivxedei`、`hivxescale` | CV200（硬件加速） |
+| **视频滤镜** | `hivxedei`、`hivxescale` | 三平台通用（硬件加速；MV310/GK6323 使用 `hivxedei=mcdi=0`） |
 | | `hivxebob`、`format`、`scale`、`fps`、`null` | 三平台通用（软件） |
 
 > 使用有状态 M2M 解码器（如 `avs2_v4l2m2m`）时，将 `-c:v avs2_v4l2m2m` 放在 `-i` 之前，**不要**同时叠加 `-hwaccel v4l2request`。
@@ -230,10 +230,11 @@ HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科
 
 ### 3. 常用环境变量与命令参考
 
-- **Request 常用环境变量**（仅在 `-hwaccel v4l2request` 下生效）：
+- **Request / M2M 常用环境变量**：
   - `HISTB_V4L2REQUEST_DEFER_CAPTURE_WAIT=auto`：延迟等待解码完成以实现解编并行流水（彻底关闭需 `unset`）。
   - `HISTB_V4L2REQUEST_MAIN10_NV12=1`：强制 HEVC Main10 输出 8-bit `NV12` 以对接 8-bit 编码/滤镜（需保留 10-bit 时 `unset`）。
-  - `HISTB_V4L2REQUEST_MAX_CAPTURE_SIZE=1920x1080`：超限自动等比缩小，不放大低清源。
+  - `HISTB_V4L2REQUEST_CAPTURE_SIZE=1920x1080` / `HISTB_V4L2REQUEST_MAX_CAPTURE_SIZE=1920x1080`：解码端单通硬件缩放至目标尺寸。
+  - `HISTB_V4L2M2M_CAPTURE_SIZE=1920x1080` + `HISTB_V4L2M2M_NV12=1`：有状态 `avs2_v4l2m2m` 单通 4K→1080p `NV12` 硬件缩放直通编码器。
 - **典型命令示例**：
   - **CV200 / MV310 / GK6323 无状态硬解到软件帧**：
     ```bash
