@@ -1,267 +1,187 @@
-# HiVXE 2.0 开源媒体加速栈：Hi3798CV200、Hi3798MV310 与 GK6323V100C
+# HiVXE 2.0 开源媒体加速栈
 
-HiVXE 2.0 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科微 GK6323V100C** 三款机顶盒 SoC 的 **Linux 6.18.y** 开源硬件编解码、图像处理与视频后处理方案，配套统一 **HiVXE FFmpeg 9.1**（同一份二进制兼容三平台）。
+**HiVXE 2.0** 是面向 **海思 Hi3798CV200**、**海思 Hi3798MV310** 与 **国科微 GK6323V100C** 三款 64 位机顶盒芯片的 **Linux 6.18.y** 开源硬件编解码、图像处理与视频后处理方案，配套统一 **FFmpeg 9.1**（同一份 ARM64 二进制三平台通用）。
 
-快速跳转：[架构与内核驱动](#架构与内核驱动) · [三平台能力总览](#三平台能力总览) · [视频与图像解码](#视频与图像解码) · [视频与图像编码](#视频与图像编码) · [视频后处理](#视频后处理) · [GK6323V100C 专项说明](#gk6323v100c) · [FFmpeg 与 Tvheadend 配置](#tvh-profile) · [参考资料](#参考资料)
+- **芯片与机型文档**：[Hi3798CV200](https://github.com/HiSilicon-Development/Hi3798Cv200) · [Hi3798MV310](https://github.com/HiSilicon-Development/Hi3798Mv310) · [GK6323V100C](https://github.com/HiSilicon-Development/GK6323V100C)（晨星平台请见 [MSO9385](https://github.com/HiSilicon-Development/MSO9385)）
+- **源码与工具链**：[linux-6.18.y](https://github.com/HiSilicon-Development/linux-6.18.y) · [FFmpeg（9.1 分支）](https://github.com/HiSilicon-Development/FFmpeg/tree/9.1) · [manifest](https://github.com/HiSilicon-Development/manifest) · [build](https://github.com/HiSilicon-Development/build)
+- **刷机包与 APT 软件源**：[firmware Releases](https://github.com/HiSilicon-Development/firmware/releases/latest) · [repo](https://github.com/HiSilicon-Development/repo)
+
+快速跳转：[架构与内核驱动](#架构与内核驱动) · [三平台能力总表](#三平台能力总表) · [视频与图像解码](#视频与图像解码) · [视频与图像编码](#视频与图像编码) · [后处理、2D 与 HDR 显示](#后处理-2d-与-hdr-显示) · [GK6323V100C 专项说明](#gk6323v100c) · [FFmpeg 9.1 与 Tvheadend 用法](#tvh-profile)
 
 ---
 
 <a id="架构与内核驱动"></a>
 ## 一、架构与内核驱动
 
-### 1. 三平台内核驱动对照
+### 1. 与原厂 BSP 的核心区别
 
-三颗芯片共用同一套 Linux 6.18.y 内核源码树（`drivers/media/platform/hisilicon/`），通过设备树 `compatible` 在运行时分发对应硬件后端。其中 **GK6323V100C 的视频解码器采用完全独立的 `gk-vdec` 驱动**，与海思 `histb-vdec` 物理隔离，互不影响：
-
-| 媒体模块 | Hi3798CV200（歌华 DVB-IP100x） | Hi3798MV310（华为 EC6110-T） | GK6323V100C（移动 CM311-5S-ZG） | 用户态接口 |
-| --- | --- | --- | --- | --- |
-| **视频解码（VDEC）** | `histb-vdec.ko`<br>VDH V4R3 + SCD AVSP DSP | `histb-vdec.ko`<br>VDH V5R6 | `gk-vdec.ko`（独立驱动）<br>VFMW v6.2 / V5R7B5 + 本地 SMMU | 无状态 V4L2 Request + 有状态 V4L2 M2M |
-| **视频编码（VENC）** | `histb-venc.ko`<br>VEDU V1（仅 H.264） | `histb-venc.ko`<br>VEDU V500（H.264 + HEVC） | `histb-venc.ko`<br>VEDU V500（H.264 + HEVC） | V4L2 M2M 编码器 |
-| **视频后处理（VPSS）** | `histb-vpss.ko`<br>ZME / 四场硬件 DEI / MCDI / TNR / 旋转裁剪 | `histb-vpss.ko`<br>V5R6 tile→linear / 4K 缩放上变 / 硬件 DEI (`hivxedei`) / 10-bit `NV15`/`P010` | `histb-vpss.ko`<br>4K 缩放上变 / 硬件 DEI (`hivxedei`) / 10-bit `NV15`/`P010` / 偶数对齐裁剪 | 内部管线 + 独立 V4L2 M2M（三平台均含 DEI ioctl） |
-| **JPEG 解码（JPGD）** | `histb-jpgd.ko`（Baseline + 受限 SOF1） | `histb-jpgd.ko`（Baseline） | `histb-jpgd.ko`（Baseline） | 独立 V4L2 M2M 解码器 |
-| **JPEG 编码（JPGE）** | `histb-jpge.ko`（Baseline） | 未启用 | 未启用 | 独立 V4L2 M2M 编码器 |
-| **PNG 解码（PNG）** | `histb-png.ko`（含 1/2/4/8/16-bit） | `histb-png.ko`（8-bit） | `histb-png.ko`（8-bit） | 独立 V4L2 M2M 解码器 |
-| **媒体 SMMU** | `histb-media-smmu.ko`（低 1G 恒等 + 高 1G IOVA） | 物理 DMA32 直通 | `gk-vdec` 内置独立本地 SMMU | 内核内部组件 |
-
-> **节点识别提示**：`/dev/videoN` 与 `/dev/mediaN` 编号随模块探测顺序动态分配，请通过驱动名（`histb-vdec`、`gk-vdec`、`histb-venc`、`histb-vpss`、`histb-jpgd`、`histb-jpge`、`histb-png`）或 `media-ctl -p` 定位节点，避免硬编码序号。
-
-### 2. 运行时固件要求
-
-- **Hi3798CV200 / Hi3798MV310**：在 **Linux 6.18.y** 中，H.264 / HEVC CABAC 与 AVS/AVS+ 硬解所需硬件表已直接内置于内核驱动（`histb-vdec-tables.c`），**不再需要外部 `/lib/firmware/hisilicon/histb-*.bin` 固件文件**。
-  - 从旧版 Linux 6.12.y 升级并确认已重启进入 6.18.y 新内核后，可通过更新包自带的 `sudo ./update.sh --cleanup-obsolete` 安全清理旧版残留的 `hisilicon/histb-h264-cabac.bin`、`hisilicon/histb-hevc-cabac.bin`、`hisilicon/histb-avsp.bin`。
-- **GK6323V100C**：`gk-vdec` 所需硬件表同样内置于驱动中，**无需额外外部固件文件**。
-
-### 3. 与海思原厂 BSP（SPC060）的核心架构差异
-
-| 维度 | 原厂 BSP（Linux 3.10 / 4.4） | 本项目 Linux 6.18.y（HiVXE 2.0） |
+| 对比维度 | 海思 / 国科原厂 BSP（Linux 3.10 / 4.4） | HiVXE 2.0（主线 Linux 6.18.y） |
 | --- | --- | --- |
-| **系统架构** | 32 位 AArch32，多 SoC 源码树割裂 | 统一 64 位 AArch64 单内核树，跨 CV200 / MV310 / GK6323 |
-| **用户态接口** | 私有 MSP/UNF/MPI/OMX 闭源库（`libhi_msp.so`） | 零闭源中间件，纯标准 V4L2 Request / M2M + DRM/KMS |
-| **内存管理** | 私有 MMZ 静态切分预留内存 | 标准 Linux CMA（空闲可复用）+ DMA-BUF 零拷贝共享 |
-| **10-bit 传递** | 私有 VPSS/VO 句柄传递 | 三平台均支持 `HT10` (`YUV420_10BIT`) 原生 tile 零拷贝直显、线性 `P010` 与紧凑 `NV15` 输出 |
-| **硬件后处理** | 与 VDEC/VO 深度耦合，无独立接口 | 独立 `histb-vpss` 驱动，三平台均开放 4K 缩放/上变与硬件 DEI (`hivxedei`)，CV200 另支持 MCDI / TNR |
+| **运行架构** | 32 位 AArch32，不同芯片各自维护旧源码树 | 统一 64 位 AArch64 单内核树，覆盖 CV200 / MV310 / GK6323 |
+| **用户态接口** | 闭源 `libhi_msp.so` / UNF / MPI / OMX | 纯标准 Linux V4L2 Request / V4L2 M2M + DRM/KMS，零闭源中间件 |
+| **内存与零拷贝** | 私有 MMZ 静态预留，空闲不能给系统用 | 标准可复用 CMA + DMA-BUF 零拷贝直通显示与编码 |
+| **10-bit 视频路径** | 私有句柄传递 | 三平台均支持 `HT10` 原生瓦片零拷贝直显、`NV15` 紧凑 10-bit 与线性 `P010` |
+| **固件依赖** | 需外置多份闭源微码 | 三平台硬解硬件表已全部内置于内核驱动，**无需外部视频固件** |
+
+### 2. 三平台内核驱动对照
+
+所有媒体驱动位于内核树 `drivers/media/platform/hisilicon/`。其中 **GK6323V100C 的视频硬解采用完全独立的 `gk-vdec` 驱动**，与海思 `histb-vdec` 互不干扰：
+
+| 模块 | Hi3798CV200（歌华 DVB-IP100x） | Hi3798MV310（烽火 HG680-KA/KB） | GK6323V100C（移动 CM311-5S-ZG） | 用户态接口 |
+| --- | --- | --- | --- | --- |
+| **视频解码（VDEC）** | `histb-vdec.ko`（VDH V4R3 + SCD） | `histb-vdec.ko`（VDH V5R6） | `gk-vdec.ko`（VFMW v6.2 + 本地 SMMU） | V4L2 Request + V4L2 M2M |
+| **视频编码（VENC）** | `histb-venc.ko`（VEDU V1，H.264） | `histb-venc.ko`（VEDU V500，H.264 / HEVC） | `histb-venc.ko`（VEDU V500，H.264 / HEVC） | V4L2 M2M |
+| **视频后处理（VPSS）** | `histb-vpss.ko`（4K/10-bit、四场 DEI/MCDI、TNR、旋转裁剪） | `histb-vpss.ko`（4K/10-bit、两遍硬件 TNR/SNR/DB 与 MCDI 去隔行） | `histb-vpss.ko`（4K/10-bit、两遍硬件 TNR/SNR/DB 与 MCDI 去隔行、裁剪） | 内部管线 + 独立 V4L2 M2M |
+| **2D 加速（TDE）** | `histb-tde.ko`（TDE V1，DMA 拷贝与裁剪） | `histb-tde.ko`（TDE V3，DMA 拷贝与裁剪） | `histb-tde.ko`（TDE V3，DMA 拷贝与裁剪） | V4L2 M2M |
+| **JPEG 硬解 / 硬编** | `histb-jpgd.ko`（含 1/2–1/8 缩图与直出 RGB）+ `histb-jpge.ko` | `histb-jpgd.ko` | `histb-jpgd.ko` | V4L2 M2M |
+| **PNG 硬解** | `histb-png.ko`（1/2/4/8/16-bit） | `histb-png.ko`（8-bit） | `histb-png.ko`（8-bit） | V4L2 M2M |
+
+> **设备节点提示**：`/dev/videoN` 序号会随开机加载顺序变化，脚本或滤镜请通过驱动名自动探测（`hivxescale` 已支持自动发现 VPSS 节点），避免写死固定序号。
 
 ---
 
-<a id="三平台能力总览"></a>
-## 二、三平台能力总览
+<a id="三平台能力总表"></a>
+## 二、三平台能力总表
 
-符号说明：`✅` 已实现并开放 · `🟨` 部分支持或存在已知边界 · `⏳` 硬件具备能力但驱动暂未实现 · `❌` 硬件不支持或未开放（纯 CPU 软解不计入）。
+符号说明：`✅` 已支持 · `🟨` 部分支持或有边界 · `⏳` 硬件具备但驱动暂未补齐 · `❌` 硬件不支持（不含 CPU 软解）。
 
-| 类别 | 格式 / 功能 | Hi3798CV200 | Hi3798MV310 | GK6323V100C | 接口 / FFmpeg 入口 |
+| 类别 | 格式 / 功能 | Hi3798CV200 | Hi3798MV310 | GK6323V100C | FFmpeg 9.1 入口 |
 | --- | --- | :---: | :---: | :---: | --- |
-| **视频解码（无状态）** | H.264 / AVC（8-bit 4:2:0） | ✅ | ✅ | ✅ | `h264_v4l2request` |
+| **无状态硬解** | H.264 / AVC（8-bit 4:2:0） | ✅ | ✅ | ✅ | `h264_v4l2request` |
 | | H.264 逐行双视角 MVC | ✅ | ✅ | ❌ | `h264_v4l2request`（`-mvc 1`） |
-| | HEVC / H.265 Main（8-bit） | ✅ | ✅ | ✅ | `hevc_v4l2request` |
-| | HEVC / H.265 Main 10（10-bit） | ✅ | ✅ | ✅ | `hevc_v4l2request`（HT10/NV15/P010/NV12） |
+| | HEVC / H.265（8-bit & 10-bit Main10） | ✅ | ✅ | ✅ | `hevc_v4l2request` |
 | | VP9 Profile 0（8-bit） | ✅ | ❌ | ✅ | `vp9_v4l2request` |
-| | VP9 Profile 2（10-bit） | ❌ | ❌ | ✅ | `vp9_v4l2request`（P010） |
-| | VP8（Version 0–3） | ✅ | ❌ | ✅ | `vp8_v4l2request` |
-| | MPEG-2（Simple / Main / High 4:2:0） | ✅ | ✅ | ✅ | `mpeg2_v4l2request` |
+| | VP9 Profile 2（10-bit） | ❌ | ❌ | ✅ | `vp9_v4l2request` |
+| | VP8 | ✅ | ❌ | ✅ | `vp8_v4l2request` |
+| | MPEG-2（4:2:0，逐行与场隔行） | ✅ | ✅ | ✅ | `mpeg2_v4l2request` |
 | | AVS / AVS+ | ✅ | ✅ | ✅ | `cavs_v4l2request` |
-| **视频解码（有状态）** | AVS2（Main 8-bit / Main10 10-bit） | ❌ | ✅ | ✅ | `avs2_v4l2m2m` |
-| | MPEG-4 Part 2（SP / ASP 子集） | 🟨 | 🟨 | ⏳ | `mpeg4_v4l2m2m` |
-| | VC-1 / WMV3 | 🟨 | 🟨 | ⏳ | `vc1_v4l2m2m` / `wmv3_v4l2m2m` |
-| | VP6 / VP6F（逐行） | ✅ | ❌ | ⏳ | `vp6_v4l2m2m` / `vp6f_v4l2m2m` |
-| | MPEG-1（Stateful M2M） | 🟨 | 🟨 | ⏳ | `mpeg1_v4l2m2m` |
+| **有状态硬解** | AVS2（8-bit & 10-bit 4K） | ❌ | ✅ | ✅ | `avs2_v4l2m2m` |
+| | MPEG-4 Part 2 / VC-1 / WMV3 / MPEG-1 | 🟨 | 🟨 | ⏳ | `mpeg4/vc1/wmv3/mpeg1_v4l2m2m` |
+| | VP6 / VP6F | ✅ | ❌ | ⏳ | `vp6_v4l2m2m` / `vp6f_v4l2m2m` |
 | | RealVideo 8 / 9 / 10（RV30 / RV40） | ✅ | ❌ | ❌ | `rv30_v4l2m2m` / `rv40_v4l2m2m` |
-| **视频编码** | H.264（Baseline / Main / High，I/P 帧） | ✅ | ✅ | ✅ | `h264_v4l2m2m` |
-| | HEVC / H.265 Main（8-bit，I/P 帧） | ❌ | ✅ | ✅ | `hevc_v4l2m2m` |
-| **图像编解码** | JPEG 硬解（`histb-jpgd`） | ✅（SOF0+SOF1） | ✅（SOF0） | ✅（SOF0） | `mjpeg_v4l2m2m` |
+| **视频硬编** | H.264（1080p，I/P 帧） | ✅ | ✅ | ✅ | `h264_v4l2m2m` |
+| | HEVC / H.265 Main（1080p 8-bit，I/P 帧） | ❌ | ✅ | ✅ | `hevc_v4l2m2m` |
+| **图像与 2D** | JPEG 硬解（`histb-jpgd`） | ✅（含缩图 + 直出 RGB） | ✅ | ✅ | `mjpeg_v4l2m2m` |
 | | JPEG 硬编（`histb-jpge`） | ✅ | ❌ | ❌ | `mjpeg_v4l2m2m` |
-| | PNG 硬解（`histb-png`） | ✅（1/2/4/8/16-bit） | ✅（8-bit） | ✅（8-bit） | `png_v4l2m2m` |
-| **视频后处理** | 独立 VPSS 线性缩放 / 裁剪 / 上变 | ✅（最高 4096×2304） | ✅（最高 4096×2304 + 10-bit） | ✅（最高 4096×2304 + 10-bit） | `hivxescale` / V4L2 M2M |
-| | 硬件去隔行（DEI） | ✅（含 MCDI） | ✅（`hivxedei=mcdi=0`） | ✅（`hivxedei=mcdi=0`） | `hivxedei` |
-| | 逐行降噪（TNR）、旋转、翻转 | ✅ | ❌ | ❌ | V4L2 控件 / `hivxescale` |
-| **不支持格式** | AV1 / H.266 (VVC) / DivX 3 / 独立 H.263 | ❌ | ❌ | ❌ | 仅支持软件解码 |
+| | PNG 硬解（`histb-png`） | ✅（1–16-bit） | ✅（8-bit） | ✅（8-bit） | `png_v4l2m2m` |
+| | TDE 2D 拷贝与裁剪（`histb-tde`） | ✅（TDE V1） | ✅（TDE V3） | ✅（TDE V3） | V4L2 M2M |
+| **VPSS 后处理** | 线性缩放 / 上变 / 10-bit `NV15`/`P010` | ✅（最高 4K） | ✅（最高 4K） | ✅（最高 4K） | `hivxescale` |
+| | 硬件去隔行（DEI + MCDI 运动补偿） | ✅ | ✅ | ✅ | `hivxedei`（支持 `mcdi=1`） |
+| | 硬件降噪（TNR / SNR / 去块 DB） | ✅（TNR） | ✅（TNR/SNR/DB） | ✅（TNR/SNR/DB） | V4L2 控件 / `hivxescale` |
+| | 硬件镜像与 90/180/270° 旋转 | ✅ | ❌ | ❌ | `hivxescale` |
+| **不支持格式** | AV1 / H.266 (VVC) / DivX 3 | ❌ | ❌ | ❌ | 仅软件解码 |
 
 ---
 
 <a id="视频与图像解码"></a>
-## 三、视频与图像解码
+## 三、视频与图像解码要点
 
-### 1. H.264 / AVC 与双视角 MVC
-- **三平台通用能力**：通过 `V4L2_PIX_FMT_H264_SLICE`（无状态 Request）支持 Baseline / Main / High（8-bit 4:2:0，最高几何 `4096×2304`）、I/P/B 帧、CAVLC/CABAC、多 Slice、加权预测、Scaling Lists、MBAFF 及上下场配对，输出线性 `NV12` / `NV21`。
-- **平台差异**：
-  - **CV200 & MV310**：支持逐行双视角 MVC（Stereo High / Multiview High，命令行加 `-mvc 1 -threads 1 -hwaccel v4l2request`）；CV200 另支持逐行 Extended CAVLC 子集与 High Monochrome（8-bit 灰度）。
-  - **GK6323V100C**：支持标准 8-bit 4:2:0 AVC（含多 Slice 与 MBAFF 隔行）；暂未实现双视角 MVC。
-- **不支持**：High 10 / 4:2:2 / 4:4:4、SVC、FMO、ASO、数据分割及 SP/SI slice。
-
-### 2. HEVC / H.265
-- **三平台通用能力**：通过 `V4L2_PIX_FMT_HEVC_SLICE` 支持 Main（8-bit）与 Main 10（10-bit 4:2:0），涵盖 I/P/B slice、Tiles、WPP、PCM、SAO、去块滤波、Scaling Lists、加权预测与长期参考；CV200 另兼容 Main Still Picture 与仅使用基础工具的 Main Intra / Main 10 Intra。
-- **10-bit 输出路径差异**：
-  - **Hi3798CV200**：支持 **HT10**（VDH 原生 10-bit tile 经 DMA-BUF 直通 VDP V0 图层零拷贝显示）、**NV15**（VPSS 硬件写出紧凑 10-bit）、**P010**（CPU 展开到 16-bit 容器）以及 **NV12**（VPSS 硬件单通 4K→1080p 降 8-bit 供编码使用）。
-  - **Hi3798MV310**：支持 **HT10** (`YUV420_10BIT`) 零拷贝直显、`NV15` / `P010` 10-bit 及单通 4K→1080p `NV12` 输出。
-  - **GK6323V100C**：支持 **HT10** (`YUV420_10BIT`) 零拷贝直显 V0、`NV15` / `P010`（10-bit Main10）及 `NV12` / `NV21` 单通 4K→1080p 硬件缩放输出。
-- **不支持**：RExt（4:2:2 / 4:4:4 / 12-bit）、SCC 与 Dolby Vision 双层合成。
-
-### 3. AVS / AVS+ 与 AVS2
-- **AVS / AVS+（三平台支持）**：通过 `V4L2_PIX_FMT_AVS_SLICE` 支持基准档次（`0x20`）与广电档次（`0x48`），涵盖 I/P/B 帧、逐行与合并场图像、AEC 与 PAWQ。三平台所需解码表均已内置于内核驱动，无需外部固件。
-- **AVS2（MV310 与 GK6323V100C 支持，CV200 不支持）**：通过有状态 `V4L2_PIX_FMT_AVS2`（配套 FFmpeg 9.1 `avs2_v4l2m2m`）支持 Main 8-bit 与 Main10 10-bit（4:2:0，最高 4K），涵盖 I/P/B/F/S/G/GB 帧、Open-GOP、LCU 16/32/64、ALF/SAO/WQ 及 `SOURCE_CHANGE` / `V4L2_SEL_TGT_COMPOSE` 显示裁剪协商。
-
-### 4. VP8、VP9 与 VP6
-- **VP8（CV200 与 GK6323 支持，MV310 不支持）**：通过 `V4L2_PIX_FMT_VP8_FRAME` 支持 Version 0–3、1/2/4/8 Token Partitions、Segmentation 与 AltRef。
-- **VP9（CV200 与 GK6323 支持，MV310 不支持）**：通过 `V4L2_PIX_FMT_VP9_FRAME` 支持帧上下文更新、Loop Filter、Tiles、Segmentation 与 Show-existing。
-  - **CV200**：仅开放 **Profile 0（8-bit）**；V4R3 硬件无可用的 10-bit 低位存储路径，不支持 Profile 2。
-  - **GK6323V100C**：同时支持 **Profile 0（8-bit NV12/NV21）与 Profile 2（10-bit P010）**，支持硬件压缩头解析。
-- **VP6 / VP6F（CV200 支持，GK6323 待补齐，MV310 不支持）**：CV200 通过有状态 `vp6_v4l2m2m` / `vp6f_v4l2m2m` 支持逐行算术与独立分区 Huffman（不支持 VP6A Alpha 与隔行）。
-
-### 5. MPEG-2、MPEG-1、MPEG-4 Part 2、VC-1 与 RealVideo
-- **MPEG-2（三平台支持）**：通过 `V4L2_PIX_FMT_MPEG2_SLICE` 支持 Simple / Main / High 4:2:0 子集、逐行帧与独立上下场配对（不支持 4:2:2 与可分级扩展）。
-- **MPEG-1（CV200 / MV310 部分支持，GK6323 待补齐）**：
-  - CV200 支持半像素运动，HiVXE FFmpeg 9.1 对 `f_code=1..6` 的整像素运动自动转为等价半像素语法；`f_code=7` 整像素需回退软解。
-  - MV310 支持半像素运动，但奇数整像素运动矢量存在色度偏差。
-- **MPEG-4 Part 2（CV200 / MV310 部分支持，GK6323 待补齐）**：有状态 `mpeg4_v4l2m2m` 支持 SP/ASP 常见工具（I/P/B-VOP、QPEL、1–3 点 GMC、Packed bitstream、隔行、跳过 N-VOP）；不支持 short video header、静态 sprite、OBMC 与数据分割。
-- **VC-1 / WMV3（CV200 / MV310 部分支持，GK6323 待补齐）**：有状态 `vc1_v4l2m2m` / `wmv3_v4l2m2m` 支持 Simple / Main（Annex L）与 Advanced（Annex G）、逐行与帧/场隔行；Advanced SKIP 帧与 Range Mapping 包含内核 CPU 辅助步骤。
-- **RealVideo 8/9/10（仅 CV200 支持）**：`rv30_v4l2m2m` 与 `rv40_v4l2m2m` 有状态解码，输出线性 `NV12`（不支持跨分辨率 RPR）。MV310 与 GK6323 硬件均无 RealVideo 解码能力。
-
-### 6. 独立图像硬解：JPEG 与 PNG
-- **JPEG（`histb-jpgd`，三平台支持）**：对应 `mjpeg_v4l2m2m`，支持 8-bit Baseline Sequential（`SOF0`，采样 4:0:0 / 4:2:0 / 4:2:2 / 4:4:4），输出 `NV21` / `NV61` / `GREY`；CV200 额外支持受限 8-bit 扩展顺序（`SOF1`）。三平台均不支持 Progressive（`SOF2`）、无损、算术编码与 12-bit。
-- **PNG（`histb-png`，三平台支持）**：对应 `png_v4l2m2m`，支持非隔行 8-bit 灰度/RGB/Gray+Alpha/RGBA 与 `tRNS`，输出 `RGBA32`；CV200 额外支持非隔行 1/2/4-bit 灰度与 16-bit 通道截断输出。三平台均不支持调色板（Indexed）、Adam7 隔行与 APNG。
+- **H.264 / HEVC / MPEG-2 / AVS+**：三平台均走标准无状态 V4L2 Request，支持隔行（MBAFF / 场配对）、10-bit Main10 以及单通 4K→1080p 硬件缩图直出编码器。
+- **10-bit 直显路径**：三平台解码 HEVC Main10（及 MV310 / GK6323 解码 AVS2 10-bit）时，均支持 `HT10` 原生瓦片经 DMA-BUF 零拷贝送显 VDP V0 图层，也支持输出线性 `P010` 或紧凑 `NV15`。
+- **AVS2（MV310 & GK6323）**：通过有状态 `avs2_v4l2m2m` 支持 8-bit / 10-bit 4K、Open-GOP 与动态显示裁剪协商（CV200 硬件不含 AVS2）。
+- **VP8 / VP9（CV200 & GK6323）**：CV200 支持 VP9 8-bit（Profile 0）；GK6323 同时支持 VP9 8-bit 与 10-bit（Profile 2，输出 `P010`）；MV310 硬件不含 VP8/VP9。
+- **JPEG 与 PNG 硬解**：
+  - `histb-jpgd`：三平台支持 Baseline JPEG（`SOF0`），输出 `NV21` / `NV61` / `GREY`；**CV200 额外支持 1/2、1/4、1/8 硬件缩图和 5 种直出 RGB/ARGB 格式**（不支持 Progressive `SOF2`）。
+  - `histb-png`：三平台支持非隔行 8-bit PNG 输出 `RGBA32`，CV200 另支持 1/2/4/16-bit 灰度与截断输出（不支持调色板与 Adam7 隔行）。
 
 ---
 
 <a id="视频与图像编码"></a>
-## 四、视频与图像编码
+## 四、视频与图像编码要点
 
 ### 1. 视频编码（`histb-venc`）
 
-| 特性 | Hi3798CV200（VEDU V1） | Hi3798MV310（VEDU V500） | GK6323V100C（VEDU V500） |
-| --- | :---: | :---: | :---: |
-| **H.264（Baseline / Main / High）** | ✅（关闭 8×8 变换） | ✅（开启 8×8 变换） | ✅（开启 8×8 变换） |
-| **HEVC / H.265 Main（8-bit）** | ❌ | ✅ | ✅ |
-| **帧类型与码控** | I / IDR / P 帧；CBR / VBR / FixQP（GOP 1–300） | 同左 | 同左 |
-| **分数帧率与 VUI SAR** | ✅ | ✅ | ✅ |
-| **多平面输入（`NV12M` / `NV21M`）** | ✅ | ✅ | ✅ |
-| **Packed 4:2:2（`YUYV`/`UYVY`/`YVYU`）** | ✅ | ❌ | ❌ |
-| **H.264 / HEVC 色彩协商及 VUI 信令** | ✅（BT.709、BT.2020/HLG、全幅或限幅） | ✅（H.264/HEVC VUI，含 BT.2020/ST.2084/HLG） | ✅（H.264/HEVC VUI，含 BT.2020/ST.2084/HLG） |
-| **多 Slice / 周期强制 IDR / ROI（最多 8 区）** | ✅ | ❌ | ❌ |
-| **B 帧 / 10-bit 编码 / 压入式 OSD 水印** | ❌ | ❌ | ❌ |
+| 能力 | Hi3798CV200（VEDU V1） | Hi3798MV310 / GK6323（VEDU V500） |
+| --- | :---: | :---: |
+| **编码格式** | H.264（最高 1080p） | H.264 & HEVC Main 8-bit（最高 1080p） |
+| **帧类型与码控** | I / IDR / P 帧；CBR / VBR / FixQP（GOP 1–300） | 同左 |
+| **多平面输入（`NV12M`/`NV21M`）** | ✅（另支持 Packed 4:2:2 `YUYV`/`UYVY`/`YVYU`） | ✅ |
+| **色彩与 VUI 信令** | BT.709、BT.2020/HLG、VUI SAR | H.264 / HEVC VUI SAR、BT.2020 / ST.2084 / HLG |
+| **多 Slice / ROI** | 按行与按字节多 Slice、周期帧内刷新、8 区 ROI | 支持按行多 Slice（V500 硬件不支持按字节限长、ROI QP-map 与循环行刷新） |
+| **B 帧 / 10-bit 编码** | ❌ | ❌ |
 
-- 编码分辨率上限为 `1920×1088`（1080p 级，支持左上角 4 像素对齐裁剪）；实际实时帧率受芯片档位与码流复杂度限制（CV200 / GK6323 标称 1080p30）。
-- 配套 FFmpeg 9.1 编码器入口：`h264_v4l2m2m`（三平台）与 `hevc_v4l2m2m`（MV310 & GK6323）。
-
-### 2. JPEG 图像编码（`histb-jpge`，仅 CV200）
-- 支持 8-bit Baseline Sequential（`SOF0` / JFIF，`16..4096 × 16..4096`，宽 16 / 高 8 对齐），支持 `NV12` / `NV21` / `YUV420` / `NV16` / `NV24` / `YUYV` / `YVYU` / `UYVY` 输入及质量控制（1–100）。
-- 不支持硬件旋转（需要旋转时请使用 CV200 独立 VPSS 旋转控件）。
+### 2. JPEG 编码（`histb-jpge`，仅 CV200）
+- 支持 `16..4096 × 16..4096` 的 8-bit Baseline JPEG 编码（支持 `NV12/NV21/YUV420/NV16/NV24/YUYV/YVYU/UYVY` 输入，质量 1–100）。
 
 ---
 
-<a id="视频后处理"></a>
-## 五、视频后处理（`histb-vpss`）
+<a id="后处理-2d-与-hdr-显示"></a>
+## 五、视频后处理、2D 加速与 HDR 显示
 
-| 后处理能力 | Hi3798CV200 | Hi3798MV310 | GK6323V100C | 说明 |
-| --- | :---: | :---: | :---: | --- |
-| **VDEC 内部 tile→linear 与 ZME 缩小** | ✅ | ✅ | — | CV200 / MV310 依赖 VPSS 转换解码 tile 输出；GK6323 `gk-vdec` 直接输出线性帧 |
-| **独立 VPSS M2M 缩放、上变与格式转换** | ✅（最高 4096×2304、4:2:2 输入） | ✅（最高 4096×2304、`NV12/NV21/NV15/P010`） | ✅（最高 4096×2304、`NV12/NV21/NV15/P010` 与偶数裁剪） | 对应 `hivxescale`（自动探测 VPSS 节点）或标准 V4L2 M2M |
-| **硬件去隔行（`hivxedei`）与 MCDI** | ✅（四场 DEI + MCDI） | ✅（硬件 DEI，`hivxedei=mcdi=0` 实测 46–47 fps） | ✅（硬件 DEI，`hivxedei=mcdi=0` 实测 48–49 fps） | 将 1080i50/576i50 转为逐行线性 `NV12` DMA-BUF 零拷贝直通编码器 |
-| **线性逐行降噪（TNR）** | ✅ | ❌ | ❌ | CV200 专属（HD `NV12/NV21`，`hivxescale=...:tnr=1`） |
-| **镜像、旋转（90/180/270°）与裁剪** | ✅ | ❌ | 🟨（仅偶数对齐裁剪） | CV200 独立 VPSS `HFLIP`/`VFLIP`/`ROTATE`/`CROP` |
-| **HDR10 → SDR 色调映射** | ❌ | ❌ | ❌ | 10-bit→8-bit 仅做位深转换，不做 HDR 色调映射 |
-| **软件倍频去隔行（`hivxebob`）** | ✅（CPU） | ✅（CPU） | ✅（CPU） | FFmpeg 内置纯软件 bob 滤镜，供无硬件 DEI 平台使用 |
-
-> **硬件安全防护**：`histb-vpss` 在驱动层统一配置了独占 STT 统计写回缓冲、非安全 AXI 访问属性（`prot = 2`）以及超时总线复位隔离，避免在开启 TEE 防火墙的设备上出现总线挂死。
+- **VPSS 硬件去隔行与画质滤波（`histb-vpss`）**：
+  - 三平台均支持最高 `4096×2304` 线性缩放/上变、10-bit `NV15`/`P010` 以及硬件 **MCDI 运动补偿去隔行**（`hivxedei=mcdi=1`），可将广电 1080i50 / 576i50 零拷贝转换为逐行 50p `NV12` 送入编码器。
+  - MV310 / GK6323 通过两遍 VPSS 开放硬件时域降噪（TNR）、空域降噪（SNR）与去块（DB）V4L2 控件；CV200 另支持硬件旋转（90/180/270°）与水平/垂直翻转。
+- **TDE 2D 加速（`histb-tde`）**：三平台统一提供标准 V4L2 M2M 硬件 2D 拷贝与裁剪（支持 `BGRA8888` 与 `RGB565`，支持不同输入/输出行跨距与奇数起点裁剪）。
+- **VDP 显示与硬件 HDR（`histb-vdp` + `histb-hdmi*`）**：
+  - 三平台均支持 HDMI HDR10 / HLG InfoFrame 直通、6 档硬件视频色调映射与交叉转换（`HDR10↔SDR`、`HLG↔SDR`、`HDR10↔HLG`）、图形层混合（CV200 GDM / MV310 & GK6323 GHDR），以及硬件锐化、动态对比度（DCI/ACC）、色彩管理（ACM）画质调节。
+  - CV200 额外支持 V1 水平缩放、WBC 回写（NV12/NV21）与 TV-Led DV 隧道；MV310（Q6）与 GK6323（Q9）分别按硅片特性匹配对应 V0 动态缩放系数。
 
 ---
 
 <a id="gk6323v100c"></a>
-## 六、GK6323V100C 专项状态汇总
+## 六、GK6323V100C 专项说明
 
-[GK6323V100C 硬件与设备说明](https://github.com/HiSilicon-Development/GK6323V100C) 介绍了 SoC 规格与 CM311-5S-ZG 板级适配。在媒体加速侧，GK6323V100C 的实现状态如下：
+GK6323V100C 的板级规格与刷机见 [GK6323V100C 仓库](https://github.com/HiSilicon-Development/GK6323V100C)。媒体能力小结如下：
 
-### 1. 已支持并验证
-- **独立视频硬解（`gk-vdec.ko`，同一 `/dev/video` 节点动态支持无状态 Request 与有状态 M2M，无需外部固件）**：
-  - 无状态（`v4l2request`）：**H.264**（含多 Slice / MBAFF）、**HEVC**（Main 8-bit + Main10 10-bit P010）、**VP9**（Profile 0 8-bit + Profile 2 10-bit P010）、**MPEG-2**（逐行/隔行/场配对）、**VP8**、**AVS / AVS+**。
-  - 有状态（`v4l2m2m`）：**AVS2**（Main 8-bit NV12/NV21 + Main10 10-bit P010、Open-GOP、最高 4K、支持 `COMPOSE` 显示裁剪，配套 FFmpeg `avs2_v4l2m2m`）。
-- **视频硬编（`histb-venc.ko`）**：**H.264**（Baseline / Main / High）与 **HEVC Main**（`NV12M`/`NV21M`）。
-- **图像硬解（`histb-jpgd.ko`、`histb-png.ko`）**：Baseline **JPEG**（`GREY`/`NV21`/`NV61`）与 8-bit **PNG**（`RGBA32`）。
-- **后处理与显示直通（`histb-vpss.ko`、`histb-vdp.ko`、`histb-hdmi-mv310.ko`）**：
-  - 支持最高 `4096×2304` 线性缩放/上变、10-bit `NV15`/`P010` 硬件 CTS10、`hivxedei=mcdi=0` 硬件去隔行（1080i50 实测 48–49 fps 零拉丝）及 4K HEVC10/AVS2 单通 1080p 硬缩放。
-  - 支持 **4K60 YUV420 / 4K30 RGB / 10-bit HDMI**、4 物理图层（`G0+G1+V0+V1`）、**`HT10` (`YUV420_10BIT`) 零拷贝直显 V0**、全套 `HIHDR_V`（6 档 HDR↔SDR 色调映射）与 `GHDR`（SDR OSD→HDR 防刺眼）。
-
-### 2. 暂未实现（硬件具备能力，后续可按需补齐）
-- **高级 VPSS 特性**：TNR、MCDI 运动补偿与硬件 90/270° 旋转尚未开放；`MPEG-4 / VC-1 / VP6 / MPEG-1` 已有驱动后端，可按需补齐全量边界测试。
-
-### 3. 硬件不支持
-- **RealVideo（RV30 / RV40）**：GK6323 原厂 VFMW 无 RealVideo 硬件 HAL。
-- **AV1 / H.266 (VVC)**：硬件不支持。
-- **JPEG 硬编（JPGE）**：未启用。
-- **H.264 逐行双视角 MVC**：未在 `gk-vdec` 中实现。
+- **完整支持**：`gk-vdec`（H.264 / HEVC 8&10-bit / VP9 8&10-bit / AVS2 8&10-bit / MPEG-2 / VP8 / AVS+，硬件表内置）、`histb-venc`（H.264 + HEVC V500，含按行多 Slice 与 VUI SAR/HDR）、`histb-vpss`（4K/10-bit、硬件 TNR/SNR/DB 与 MCDI 去隔行）、`histb-jpgd` / `histb-png` / `histb-tde`，以及 4K60 10-bit HDMI + `HIHDR_V` / `GHDR` / VDP PQ。
+- **暂未补齐**：`MPEG-4 / VC-1 / VP6 / MPEG-1` 已有驱动后端，待按需补全测试；硬件 90/270° 旋转未开放。
+- **硬件不支持**：RealVideo（RV30/RV40）、AV1、H.266、JPEG 硬编、H.264 MVC。
 
 ---
 
 <a id="tvh-profile"></a>
 ## 七、配套 FFmpeg 9.1 与 Tvheadend 转码配置
 
-### 1. 统一 HiVXE FFmpeg 9.1 组件清单
-
-本项目基于官方 FFmpeg 9.1 维护统一的硬件加速分支，同一份 ARM64 构建可同时运行于 **Hi3798CV200 / Hi3798MV310 / GK6323V100C**（源码构建见 [manifest](https://github.com/HiSilicon-Development/manifest)，DVBIP-1001/1002/1004/1006 可通过官方 APT 仓库 [repo](https://github.com/HiSilicon-Development/repo) 安装 `dvbip-hivxe-ffmpeg`）：
+### 1. 常用 FFmpeg 9.1 组件
 
 | 类别 | 组件名 | 适用平台 |
 | --- | --- | --- |
-| **V4L2 Request 硬解** | `h264_v4l2request`、`hevc_v4l2request`、`mpeg2_v4l2request`、`cavs_v4l2request` | 三平台通用 |
+| **V4L2 Request 硬解** | `h264_v4l2request`、`hevc_v4l2request`、`mpeg2_v4l2request`、`cavs_v4l2request` | 三平台 |
 | | `vp8_v4l2request`、`vp9_v4l2request` | CV200（VP9 8-bit）、GK6323（VP9 8/10-bit） |
-| **V4L2 M2M 硬解** | `avs2_v4l2m2m`（支持 8-bit `nv12`/`nv21` 与 10-bit `p010le`） | MV310、GK6323 |
+| **V4L2 M2M 硬解** | `avs2_v4l2m2m` | MV310、GK6323 |
 | | `mpeg4_v4l2m2m`、`vc1_v4l2m2m`、`wmv3_v4l2m2m`、`mpeg1_v4l2m2m` | CV200、MV310 |
 | | `vp6_v4l2m2m`、`vp6f_v4l2m2m`、`rv30_v4l2m2m`、`rv40_v4l2m2m` | CV200 |
-| | `mjpeg_v4l2m2m`、`png_v4l2m2m` | 三平台通用 |
-| **V4L2 M2M 硬编** | `h264_v4l2m2m` | 三平台通用 |
+| | `mjpeg_v4l2m2m`、`png_v4l2m2m` | 三平台 |
+| **V4L2 M2M 硬编** | `h264_v4l2m2m` | 三平台 |
 | | `hevc_v4l2m2m` | MV310、GK6323 |
 | | `mjpeg_v4l2m2m` | CV200 |
-| **视频滤镜** | `hivxedei`、`hivxescale` | 三平台通用（硬件加速；MV310/GK6323 使用 `hivxedei=mcdi=0`） |
-| | `hivxebob`、`format`、`scale`、`fps`、`null` | 三平台通用（软件） |
+| **硬件滤镜** | `hivxescale`（自动发现 VPSS，支持 4K/10-bit/裁剪/旋转翻转）、`hivxedei`（支持 `mcdi=1`） | 三平台 |
 
-> 使用有状态 M2M 解码器（如 `avs2_v4l2m2m`）时，将 `-c:v avs2_v4l2m2m` 放在 `-i` 之前，**不要**同时叠加 `-hwaccel v4l2request`。
+> 调用有状态解码器（如 `avs2_v4l2m2m`）时，将 `-c:v avs2_v4l2m2m` 放在 `-i` 前，**不要**同时传 `-hwaccel v4l2request`。
 
-### 2. Tvheadend Stream Profile 配置
+### 2. 常用命令与环境变量
 
-1. 进入 Tvheadend Web 界面：**Configuration → Stream → Stream Profiles** → 点击 **Add**，选择 **MPEG-TS Spawn**。
-2. 填写配置：
-   - **Name**：`hivxe`
-   - **Enabled**：勾选
-   - **Command line**：`/usr/local/bin/hivxe-transcode`（只填绝对路径，不附加参数）
-   - **Mime type**：`video/mp2t`
-3. 权限检查：
-   - 在 **Access Entries** 中允许播放账号使用 `hivxe` Profile。
-   - 确保运行 Tvheadend 的用户（如 `hts`）已加入 `video` 与 `render` 组，修改后重启 `tvheadend`。
-   - 播放时显式选择 `hivxe`（例如 URL 附带 `?profile=hivxe`）。
+```bash
+# 无状态硬解（CV200 / MV310 / GK6323）
+ffmpeg -hwaccel v4l2request -hwaccel_output_format nv12 -i input.ts -f null -
 
-> **多平台脚本提示**：默认 `hivxe-transcode` 面向 CV200 广播流（V4L2 Request 硬解 → 超 1080p 等比缩小 → `hivxedei` 四场硬件去隔行 → `h264_v4l2m2m` 8 Mbps 硬编 → 音频字幕 copy）。在 **MV310 / GK6323** 上使用时，请复制脚本为独立副本，移除 `-vf hivxedei`（隔行源按需改用软去隔行），并可按需切换 `-c:v hevc_v4l2m2m`。
+# AVS2 硬解（MV310 / GK6323，自动协商 8-bit nv12 或 10-bit p010le）
+ffmpeg -c:v avs2_v4l2m2m -i input.avs2 -f null -
 
-### 3. 常用环境变量与命令参考
+# 硬件去隔行 + H.264 / HEVC 硬编转码（三平台均支持 mcdi=1）
+ffmpeg -hwaccel v4l2request -hwaccel_output_format drm_prime -i input_1080i.ts \
+  -vf hivxedei=mcdi=1 -c:v h264_v4l2m2m -num_capture_buffers 16 -b:v 6000000 -g 50 \
+  -c:a copy output.ts
 
-- **Request / M2M 常用环境变量**：
-  - `HISTB_V4L2REQUEST_DEFER_CAPTURE_WAIT=auto`：延迟等待解码完成以实现解编并行流水（彻底关闭需 `unset`）。
-  - `HISTB_V4L2REQUEST_MAIN10_NV12=1`：强制 HEVC Main10 输出 8-bit `NV12` 以对接 8-bit 编码/滤镜（需保留 10-bit 时 `unset`）。
-  - `HISTB_V4L2REQUEST_CAPTURE_SIZE=1920x1080` / `HISTB_V4L2REQUEST_MAX_CAPTURE_SIZE=1920x1080`：解码端单通硬件缩放至目标尺寸。
-  - `HISTB_V4L2M2M_CAPTURE_SIZE=1920x1080` + `HISTB_V4L2M2M_NV12=1`：有状态 `avs2_v4l2m2m` 单通 4K→1080p `NV12` 硬件缩放直通编码器。
-- **典型命令示例**：
-  - **CV200 / MV310 / GK6323 无状态硬解到软件帧**：
-    ```bash
-    ffmpeg -hwaccel v4l2request -hwaccel_output_format nv12 -i input.ts -f null -
-    ```
-  - **GK6323 / MV310 AVS2 有状态硬解（自动协商 8-bit NV12 或 10-bit P010LE）**：
-    ```bash
-    ffmpeg -c:v avs2_v4l2m2m -i input.avs2 -f null -
-    ```
-  - **H.264 / HEVC 硬件编码参数**：
-    ```bash
-    # H.264（三平台）
-    -c:v h264_v4l2m2m -num_capture_buffers 16 -b:v 8000000 -g 50
-    # HEVC（MV310 / GK6323）
-    -c:v hevc_v4l2m2m -num_capture_buffers 16 -b:v 5000000 -g 50
-    ```
-  - **CV200 独立 VPSS 缩放与降噪**：
-    ```bash
-    -vf 'hivxescale=device=/dev/videoN:w=1280:h=720:tnr=1'
-    ```
+# 独立 VPSS 硬件缩放与降噪
+-vf 'hivxescale=w=1280:h=720:tnr=1'
+```
+
+常用控制环境变量：
+- `HISTB_V4L2REQUEST_MAIN10_NV12=1`：强制 HEVC Main10 输出 8-bit `NV12` 以直通 8-bit 编码器。
+- `HISTB_V4L2REQUEST_CAPTURE_SIZE=1920x1080`：解码端单通硬件缩放至目标尺寸。
+- `HISTB_V4L2M2M_CAPTURE_SIZE=1920x1080` + `HISTB_V4L2M2M_NV12=1`：AVS2 解码端单通 4K→1080p `NV12` 输出。
+
+### 3. Tvheadend Stream Profile 配置
+
+1. 在 Tvheadend Web 界面打开 **Configuration → Stream → Stream Profiles → Add → MPEG-TS Spawn**。
+2. 填写：Name 填 `hivxe`，勾选 **Enabled**，Command line 填 `/usr/local/bin/hivxe-transcode`（不附加参数），Mime type 填 `video/mp2t`。
+3. 在 **Access Entries** 中为播放账号放行 `hivxe` Profile，并确认运行 Tvheadend 的用户已加入 `video` 和 `render` 用户组，重启服务即可通过 `?profile=hivxe` 调用。
 
 ---
 
-<a id="参考资料"></a>
 ## 八、参考资料
 
 - [HiSilicon Hi3798C V200 Brief Data Sheet](https://www.silicondevice.com/file.upload/images/Gid1562Pdf_Hi3798CV200.pdf)
-- [HiSTBLinux R005 SPC050](https://github.com/JasonFreeLab/HiSTBLinuxV100R005C00SPC050) / [SPC060](https://github.com/JasonFreeLab/HiSTBLinuxV100R005C00SPC060)（海思 CV200 公开 BSP 参考）
-- [国科微 GK6323V100C 硬件与设备仓库](https://github.com/HiSilicon-Development/GK6323V100C)
-- [HiSilicon-Development FFmpeg 仓库](https://github.com/HiSilicon-Development/FFmpeg) · [官方 FFmpeg 9.1](https://ffmpeg.org/download.html#releases)
+- [HiSTBLinux R005 SPC050](https://github.com/JasonFreeLab/HiSTBLinuxV100R005C00SPC050) / [SPC060](https://github.com/JasonFreeLab/HiSTBLinuxV100R005C00SPC060)
+- [HiSilicon-Development FFmpeg（9.1 分支）](https://github.com/HiSilicon-Development/FFmpeg/tree/9.1) · [官方 FFmpeg](https://ffmpeg.org/download.html#releases)
